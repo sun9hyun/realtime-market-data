@@ -34,7 +34,7 @@
 │  MySQL    │◄────┘ 캔들 조회 (5m/15m/60m은 조회 시 합산)
 └───────────┘
 
-Prometheus ← /metrics (collector :9101, aggregator :9102, api :3000) → Grafana
+Prometheus ← /metrics (collector :9101, aggregator :9102, api :9103 — 모두 내부 전용) → Grafana
 ```
 
 | 프로세스 | 역할 | 코드 |
@@ -164,6 +164,26 @@ aggregator_pending_messages                                                   # 
 api_ws_clients                                                                # 동시 접속
 sum(rate(api_http_requests_total{status=~"5.."}[5m]))                         # API 에러
 ```
+
+---
+
+## 보안
+
+공개 저장소 기준으로 점검하고 반영한 내용입니다.
+
+- **비밀값은 저장소에 없습니다.** 비밀번호와 토큰은 `.env`로만 주입하고 `.env`는 `.gitignore`에 들어 있습니다. `.env.example`의 값은 모두 `change-me` 견본입니다.
+- **API Key는 해시로만 저장하고 로그에서도 가립니다.** WebSocket은 키가 URL 쿼리로 들어오므로, 요청 로그에는 앞 12자(식별용)만 남깁니다.
+- **외부에 열리는 포트는 API(3000) 하나입니다.** Redis·MySQL은 Docker 내부 네트워크에만 있고, Prometheus·Grafana는 `127.0.0.1`에만 열립니다. 각 서비스의 `/metrics`도 내부 포트로만 제공합니다.
+- **남용 방지:** 키별 Rate Limit, 키당 WebSocket 동시 연결 수 제한(기본 5), 클라이언트 메시지 크기 제한(4KB), 운영자 토큰 비교는 timing-safe 비교를 씁니다.
+- **에러 응답에 내부 정보를 싣지 않습니다.** 5xx 응답은 일반 메시지만 내려주고 상세 내용은 서버 로그에만 남깁니다.
+- 컨테이너는 root가 아닌 `node` 사용자로 실행합니다.
+
+**배포 전 체크리스트**
+
+- [ ] `.env`의 `ADMIN_TOKEN`을 `openssl rand -hex 32` 값으로 변경 (기본값이면 API 시작 시 경고 로그가 남습니다)
+- [ ] `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD`, `GRAFANA_PASSWORD` 변경
+- [ ] 데모용 API Key는 Rate Limit을 낮게 발급하고, 끝나면 `DELETE /admin/keys/:id`로 폐기
+- [ ] 외부 공개 시 nginx 등으로 HTTPS 적용 (그 경우에만 `TRUST_PROXY=true`)
 
 ---
 

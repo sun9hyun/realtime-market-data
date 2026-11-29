@@ -11,4 +11,4 @@ scrape_configs:
   - job_name: aggregator
     static_configs: [{ targets: ["aggregator:9102"] }]
   - job_name: api
-    static_configs: [{ targets: ["api:3000"] }]
+    static_configs: [{ targets: ["api:9103"] }]

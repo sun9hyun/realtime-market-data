@@ -46,6 +46,14 @@ export class StreamGateway {
   }
 
   attach(socket: WebSocket, key: ApiKeyRecord, initialSymbols: string[]) {
+    // 키 하나가 연결을 무한히 열어 서버 자원을 독점하지 못하게 제한
+    let open = 0;
+    for (const c of this.clients) if (c.key.id === key.id) open += 1;
+    if (open >= config.api.wsMaxConnectionsPerKey) {
+      logger.warn({ key: key.prefix, open }, 'ws connection limit reached');
+      socket.close(1008, 'too many connections for this API key');
+      return;
+    }
     const client: Client = { socket, key, symbols: new Set(), alive: true, dropped: 0 };
     this.clients.add(client);
     metrics.wsClients.set(this.clients.size);

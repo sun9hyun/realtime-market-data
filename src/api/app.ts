@@ -5,11 +5,11 @@ import websocket from '@fastify/websocket';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import type { Redis } from 'ioredis';
 import type { Pool } from 'mysql2/promise';
-import { collectDefaultMetrics, register } from 'prom-client';
 import { config } from '../lib/config.js';
 import { logger } from '../lib/logger.js';
 import { ApiKeyService, type ApiKeyRecord } from './auth.js';
 import { metrics } from './metrics.js';
+import { redactUrl } from './redact.js';
 import { adminRoutes } from './routes/admin.js';
 import { marketRoutes } from './routes/market.js';
 import type { StreamGateway } from './stream.js';
@@ -29,12 +29,24 @@ export interface AppDeps {
 export async function buildApp({ redis, pool, gateway }: AppDeps) {
   const app = Fastify({
     loggerInstance: logger,
-    trustProxy: true,
+    trustProxy: config.api.trustProxy,
+    // 기본 요청 로그는 URL 전체(쿼리의 API Key 포함)를 남기므로 끄고, 아래 onResponse에서 가려서 남긴다
+    disableRequestLogging: true,
     // Swagger 문서용 'example' 키워드를 스키마 검증기가 허용하도록
     ajv: { customOptions: { keywords: ['example'] } },
   });
   const keys = new ApiKeyService(pool, redis);
-  collectDefaultMetrics();
+
+  // 에러 핸들러는 라우트보다 먼저 등록해야 하위 플러그인(라우트 묶음)에도 적용된다
+  app.setErrorHandler((err: Error & { statusCode?: number }, req, reply) => {
+    const status = err.statusCode ?? 500;
+    if (status >= 500) {
+      // 내부 에러 내용(SQL 메시지 등)은 로그에만 남기고 응답에는 노출하지 않는다
+      req.log.error({ err }, 'unhandled error');
+      return reply.code(status).send({ error: 'INTERNAL', message: 'internal server error' });
+    }
+    reply.code(status).send({ error: 'BAD_REQUEST', message: err.message });
+  });
 
   await app.register(swagger, {
     openapi: {
@@ -54,11 +66,16 @@ export async function buildApp({ redis, pool, gateway }: AppDeps) {
     },
   });
   await app.register(swaggerUi, { routePrefix: '/docs' });
-  await app.register(websocket);
+  // 클라이언트가 보내는 건 구독/해지 메시지뿐 → 큰 메시지로 메모리를 채우는 공격 차단
+  await app.register(websocket, { options: { maxPayload: 4096 } });
 
-  // ── 요청 지표 수집 ──────────────────────────────────────────
+  // ── 요청 로그 + 지표 수집 ───────────────────────────────────
   app.addHook('onResponse', async (req, reply) => {
     const route = req.routeOptions.url ?? 'unknown';
+    req.log.info(
+      { method: req.method, url: redactUrl(req.url), status: reply.statusCode, ms: Math.round(reply.elapsedTime) },
+      'request',
+    );
     metrics.httpRequests.inc({ method: req.method, route, status: reply.statusCode });
     metrics.httpDuration.observe({ method: req.method, route }, reply.elapsedTime);
   });
@@ -98,11 +115,6 @@ export async function buildApp({ redis, pool, gateway }: AppDeps) {
     return reply.code(ok ? 200 : 503).send({ status: ok ? 'ok' : 'degraded', ...status });
   });
 
-  app.get('/metrics', { schema: { hide: true } }, async (_req, reply) => {
-    reply.header('Content-Type', register.contentType);
-    return register.metrics();
-  });
-
   const demoHtml = new URL('../../public/index.html', import.meta.url);
   app.get('/', { schema: { hide: true } }, async (_req, reply) => {
     reply.type('text/html; charset=utf-8');
@@ -127,12 +139,6 @@ export async function buildApp({ redis, pool, gateway }: AppDeps) {
 
   // ── 운영자 API ─────────────────────────────────────────────
   await app.register(async (scope) => adminRoutes(scope, { keys }));
-
-  app.setErrorHandler((err: Error & { statusCode?: number }, req, reply) => {
-    const status = err.statusCode ?? 500;
-    if (status >= 500) req.log.error({ err }, 'unhandled error');
-    reply.code(status).send({ error: status >= 500 ? 'INTERNAL' : 'BAD_REQUEST', message: err.message });
-  });
 
   app.log.info({ port: config.api.port }, 'app built');
   return app;

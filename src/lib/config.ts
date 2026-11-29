@@ -46,7 +46,13 @@ export const config = {
 
   api: {
     port: int('API_PORT', 3000),
+    // /metrics 는 외부에 공개하지 않는 별도 포트로 (docker-compose에서 publish 하지 않음)
+    metricsPort: int('API_METRICS_PORT', 9103),
     adminToken: env('ADMIN_TOKEN', 'change-me-admin-token'),
+    // 리버스 프록시(nginx 등) 뒤에 둘 때만 true. 아니면 X-Forwarded-For 로 IP를 위조할 수 있다
+    trustProxy: env('TRUST_PROXY', 'false') === 'true',
+    // API Key 하나로 열 수 있는 WebSocket 동시 연결 수 (연결 폭주 방지)
+    wsMaxConnectionsPerKey: int('WS_MAX_CONNECTIONS_PER_KEY', 5),
     defaultRateLimitPerMin: int('DEFAULT_RATE_LIMIT_PER_MIN', 120),
     // 느린 WebSocket 클라이언트 보호: 송신 버퍼가 이 크기를 넘으면 메시지를 버린다
     wsMaxBufferedBytes: int('WS_MAX_BUFFERED_BYTES', 1_000_000),
