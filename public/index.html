@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Realtime Market Data — Demo</title>
+<link rel="icon" href="data:," />
+<style>
+  :root {
+    --bg:#0f1115; --panel:#171a21; --line:#262b36; --text:#e6e8ee; --muted:#8b93a7;
+    --up:#f04452; --down:#3182f6; --grid:rgba(255,255,255,0.06); --axis:#3a4150;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width: 960px; margin: 32px auto; padding: 0 16px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.sub { color: var(--muted); margin: 0 0 20px; font-size: 13px; }
+  .bar { display:flex; gap:8px; flex-wrap:wrap; margin-bottom: 12px; }
+  input { background:var(--panel); border:1px solid var(--line); color:var(--text); padding:8px 10px; border-radius:6px; font-size:13px; }
+  input#key { flex: 1 1 320px; }
+  button { background:#3b5bdb; color:white; border:0; padding:8px 14px; border-radius:6px; cursor:pointer; font-size:13px; font-family: inherit; }
+  button.secondary { background: var(--line); }
+  .status { font-size:12px; color:var(--muted); margin-bottom: 16px; }
+
+  /* ── 차트 카드 ── */
+  .card { background: var(--panel); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .chart-head { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom: 12px; }
+  .chart-title { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  .price-now { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .price-chg { font-size: 13px; margin-left: 8px; font-variant-numeric: tabular-nums; }
+  .seg { display:flex; gap:4px; flex-wrap: wrap; }
+  .seg button { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 5px 10px; font-size: 12px; }
+  .seg button[aria-pressed="true"] { color: var(--text); border-color: #5c6b8a; background: #222838; font-weight: 600; }
+  .controls { display:flex; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+  .chart-wrap { position: relative; height: 380px; }
+  .chart-wrap canvas { width: 100%; height: 100%; display:block; outline: none; transition: opacity .2s; }
+  .chart-wrap canvas:focus-visible { box-shadow: 0 0 0 2px #5c6b8a; border-radius: 4px; }
+  .chart-wrap.loading canvas { opacity: .45; }
+  .empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color: var(--muted); font-size: 13px; pointer-events:none; }
+  .tooltip { position:absolute; pointer-events:none; background:#0b0d12; border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:12px; line-height:1.6; min-width: 150px; display:none; font-variant-numeric: tabular-nums; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
+  .tooltip .t { color: var(--muted); margin-bottom: 2px; }
+  .tooltip .row { display:flex; justify-content:space-between; gap: 16px; }
+  .tooltip .row span:first-child { color: var(--muted); }
+  .tooltip .row span:last-child { color: var(--text); font-weight: 600; }
+
+  /* ── 시세 표 ── */
+  table { width:100%; border-collapse: collapse; background:var(--panel); border-radius:8px; overflow:hidden; }
+  th, td { padding: 10px 12px; text-align:right; border-bottom:1px solid var(--line); font-variant-numeric: tabular-nums; font-size:14px; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  tbody tr { cursor: pointer; }
+  tbody tr.selected td:first-child { font-weight: 700; }
+  .up { color: var(--up); } .down { color: var(--down); }
+  .flash { animation: flash .4s; }
+  @keyframes flash { from { background: #2a3040; } to { background: transparent; } }
+  .links { margin-top: 16px; font-size: 13px; } .links a { color: #91a7ff; margin-right: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>실시간 시세 데모</h1>
+  <p class="sub">과거 봉은 REST <code>/v1/candles</code>로 불러오고, 이후 체결은 WebSocket <code>/v1/stream</code>으로 받아 마지막 봉에 실시간 반영합니다.</p>
+  <div class="bar">
+    <input id="key" placeholder="API Key (imx_...)" aria-label="API Key" />
+    <input id="symbols" value="KRW-BTC,KRW-ETH,KRW-XRP,KRW-SOL" aria-label="구독 종목" />
+    <button id="connect">연결</button>
+    <button id="disconnect" class="secondary">끊기</button>
+  </div>
+  <div class="status" id="status">연결 안 됨</div>
+
+  <section class="card" aria-labelledby="chart-title">
+    <div class="chart-head">
+      <div>
+        <div class="chart-title" id="chart-title">종목을 연결하세요</div>
+        <div><span class="price-now" id="price-now">-</span><span class="price-chg" id="price-chg"></span></div>
+      </div>
+      <div class="controls">
+        <div class="seg" id="symbol-tabs" role="group" aria-label="종목 선택"></div>
+        <div class="seg" id="interval-tabs" role="group" aria-label="봉 간격">
+          <button data-iv="1m" aria-pressed="true">1분</button>
+          <button data-iv="5m" aria-pressed="false">5분</button>
+          <button data-iv="15m" aria-pressed="false">15분</button>
+          <button data-iv="60m" aria-pressed="false">60분</button>
+        </div>
+      </div>
+    </div>
+    <div class="chart-wrap" id="chart-wrap">
+      <canvas id="chart" tabindex="0" role="img" aria-label="캔들 차트. 좌우 방향키로 봉을 이동하며 값을 확인할 수 있습니다."></canvas>
+      <div class="empty" id="empty">API Key를 넣고 연결하면 차트가 표시됩니다</div>
+      <div class="tooltip" id="tooltip" role="status" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <table aria-label="종목별 실시간 시세">
+    <thead><tr><th>종목</th><th>현재가</th><th>직전 대비</th><th>체결량</th><th>지연(ms)</th><th>수신 틱</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <div class="links"><a href="/docs" target="_blank">API 문서 (Swagger)</a><a href="/health" target="_blank">/health</a></div>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const IV_MS = { '1m': 60_000, '5m': 300_000, '15m': 900_000, '60m': 3_600_000 };
+  const MAX_CANDLES = 300;
+  const css = getComputedStyle(document.documentElement);
+  const C = {
+    up: css.getPropertyValue('--up').trim(), down: css.getPropertyValue('--down').trim(),
+    text: css.getPropertyValue('--text').trim(), muted: css.getPropertyValue('--muted').trim(),
+    grid: css.getPropertyValue('--grid').trim(), axis: css.getPropertyValue('--axis').trim(),
+  };
+
+  const state = {
+    ws: null, key: '', symbols: [], selected: null, interval: '1m',
+    candles: [], hover: null, live: new Map(), resyncTimer: null, loadSeq: 0,
+  };
+  try { $('key').value = localStorage.getItem('apiKey') || ''; } catch {}
+
+  // ── 숫자/시간 포맷 ─────────────────────────────────────
+  const fmtPrice = (v) => v.toLocaleString('ko-KR', { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 2 });
+  const fmtVol = (v) => v >= 1000 ? v.toLocaleString('ko-KR', { maximumFractionDigits: 0 }) : v.toLocaleString('ko-KR', { maximumFractionDigits: 4 });
+  const pad = (n) => String(n).padStart(2, '0');
+  const hhmm = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const full = (ms) => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${hhmm(ms)}`; };
+
+  // ── 실시간 시세 표 (차트의 표 보기 역할도 겸함) ─────────────
+  function row(symbol) {
+    let tr = document.getElementById('r-' + symbol);
+    if (!tr) {
+      tr = document.createElement('tr');
+      tr.id = 'r-' + symbol;
+      for (const cls of ['s', 'p', 'd', 'v', 'l', 'n']) {
+        const td = document.createElement('td');
+        td.className = cls;
+        tr.appendChild(td);
+      }
+      tr.querySelector('.s').textContent = symbol;
+      tr.querySelector('.n').textContent = '0';
+      tr.addEventListener('click', () => selectSymbol(symbol));
+      $('rows').appendChild(tr);
+    }
+    return tr;
+  }
+
+  function renderRow(t) {
+    const s = state.live.get(t.symbol) || { count: 0, prev: t.price };
+    const diff = t.price - s.prev;
+    s.prev = t.price; s.count += 1;
+    state.live.set(t.symbol, s);
+    const tr = row(t.symbol);
+    const cls = diff > 0 ? 'up' : diff < 0 ? 'down' : '';
+    tr.querySelector('.p').textContent = fmtPrice(t.price);
+    tr.querySelector('.p').className = 'p ' + cls;
+    tr.querySelector('.d').textContent = (diff > 0 ? '+' : '') + fmtPrice(diff);
+    tr.querySelector('.d').className = 'd ' + cls;
+    tr.querySelector('.v').textContent = t.volume;
+    tr.querySelector('.l').textContent = Math.max(0, Date.now() - t.ts);
+    tr.querySelector('.n').textContent = s.count;
+    tr.classList.remove('flash'); void tr.offsetWidth; tr.classList.add('flash');
+  }
+
+  // ── 캔들 데이터 ─────────────────────────────────────────
+  async function loadCandles() {
+    if (!state.selected) return;
+    const seq = ++state.loadSeq;
+    $('chart-wrap').classList.add('loading'); // 다시 불러오는 동안 이전 그림을 흐리게 유지
+    try {
+      const url = `/v1/candles?symbol=${encodeURIComponent(state.selected)}&interval=${state.interval}&limit=120`;
+      const res = await fetch(url, { headers: { 'X-API-Key': state.key } });
+      if (seq !== state.loadSeq) return; // 그사이 종목/간격이 바뀌었으면 버린다
+      if (res.status === 429) { setStatus('Rate limit 초과 — 잠시 후 다시 불러옵니다'); return; }
+      if (!res.ok) { setStatus(`캔들 조회 실패 (HTTP ${res.status})`); return; }
+      const body = await res.json();
+      state.candles = body.candles.map((c) => ({
+        openTime: c.openTime, open: c.open, high: c.high, low: c.low, close: c.close,
+        volume: c.volume, tradeCount: c.tradeCount,
+      }));
+      draw();
+    } catch (e) {
+      setStatus('캔들 조회 실패: ' + e.message);
+    } finally {
+      if (seq === state.loadSeq) $('chart-wrap').classList.remove('loading');
+    }
+  }
+
+  // 서버 집계기와 같은 규칙으로 틱을 봉에 반영 (브라우저에서도 실시간으로 봉이 자라게)
+  function applyTick(t) {
+    const ms = IV_MS[state.interval];
+    const bucket = Math.floor(t.ts / ms) * ms;
+    const list = state.candles;
+    const last = list.at(-1);
+    if (!last || bucket > last.openTime) {
+      list.push({ openTime: bucket, open: t.price, high: t.price, low: t.price, close: t.price, volume: t.volume, tradeCount: 1 });
+      if (list.length > MAX_CANDLES) list.shift();
+      return;
+    }
+    // 같은 봉이거나(대부분) 늦게 도착한 이전 봉
+    let c = last;
+    if (bucket !== last.openTime) c = list.findLast((x) => x.openTime === bucket);
+    if (!c) return;
+    c.high = Math.max(c.high, t.price);
+    c.low = Math.min(c.low, t.price);
+    if (c === last) c.close = t.price;
+    c.volume += t.volume;
+    c.tradeCount += 1;
+  }
+
+  // ── 그리기 ─────────────────────────────────────────────
+  const canvas = $('chart');
+  const ctx = canvas.getContext('2d');
+  let raf = 0;
+  const scheduleDraw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); };
+
+  function niceStep(range, target) {
+    const raw = range / target;
+    const mag = 10 ** Math.floor(Math.log10(raw));
+    const n = raw / mag;
+    return (n >= 5 ? 10 : n >= 2 ? 5 : n >= 1 ? 2 : 1) * mag;
+  }
+
+  function layout() {
+    const rect = canvas.getBoundingClientRect();
+    const W = rect.width, H = rect.height;
+    const L = 8, R = 84, T = 12, B = 28, GAP = 14;
+    const plotW = W - L - R;
+    const priceH = Math.round((H - T - B - GAP) * 0.76);
+    const volTop = T + priceH + GAP;
+    const volH = H - B - volTop;
+    const maxVisible = Math.max(10, Math.floor(plotW / 7));
+    const visible = state.candles.slice(-maxVisible);
+    const slot = plotW / Math.max(visible.length, 30); // 봉이 적어도 너무 굵어지지 않게
+    return { W, H, L, R, T, B, plotW, priceH, volTop, volH, visible, slot };
+  }
+
+  function draw() {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    if (canvas.width !== Math.round(rect.width * dpr) || canvas.height !== Math.round(rect.height * dpr)) {
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+
+    const g = layout();
+    const { L, T, plotW, priceH, volTop, volH, visible, slot } = g;
+    $('empty').style.display = visible.length ? 'none' : 'flex';
+    updateHeader();
+    if (!visible.length) return;
+
+    // 가격 축 범위 (위아래 8% 여유)
+    let lo = Infinity, hi = -Infinity, vmax = 0;
+    for (const c of visible) { lo = Math.min(lo, c.low); hi = Math.max(hi, c.high); vmax = Math.max(vmax, c.volume); }
+    if (hi === lo) { hi += 1; lo -= 1; }
+    const padY = (hi - lo) * 0.08;
+    lo -= padY; hi += padY;
+    const step = niceStep(hi - lo, 5);
+    const Y = (p) => T + (hi - p) / (hi - lo) * priceH;
+    const VY = (v) => volTop + volH - (vmax ? v / vmax * volH : 0);
+    const X = (i) => L + slot * i + slot / 2;
+    const bodyW = Math.max(1, Math.min(14, slot * 0.62));
+    const axisX = L + plotW + 8;
+
+    ctx.font = '11px -apple-system, "Pretendard", "Noto Sans KR", sans-serif';
+    ctx.textBaseline = 'middle';
+
+    // 현재가·크로스헤어 위치 (축 눈금 라벨이 이 태그들과 겹치지 않게 먼저 계산)
+    const last = visible.at(-1);
+    const ly = Math.round(Y(last.close)) + 0.5;
+    const h = state.hover;
+    const hy = h && h.y != null && h.y >= T && h.y <= T + priceH ? h.y + 0.5 : null;
+    const clear = (y) => Math.abs(y - ly) > 16 && (hy == null || Math.abs(y - hy) > 16);
+
+    // 가로 격자 + 가격 눈금 (무게를 뺀 보조선)
+    ctx.strokeStyle = C.grid; ctx.lineWidth = 1; ctx.fillStyle = C.muted; ctx.textAlign = 'left';
+    for (let p = Math.ceil(lo / step) * step; p <= hi; p += step) {
+      const y = Math.round(Y(p)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + plotW, y); ctx.stroke();
+      if (clear(y)) ctx.fillText(fmtPrice(p), axisX, y);
+    }
+    // 거래량 영역 구분선
+    ctx.strokeStyle = C.axis;
+    ctx.beginPath(); ctx.moveTo(L, volTop - 7.5); ctx.lineTo(L + plotW, volTop - 7.5); ctx.stroke();
+    ctx.fillStyle = C.muted;
+    ctx.fillText('거래량', axisX, volTop + 6);
+
+    // 시간 눈금: 라벨 사이가 최소 72px 되도록 건너뛴다
+    const every = Math.max(1, Math.ceil(72 / slot));
+    ctx.textAlign = 'center'; ctx.fillStyle = C.muted;
+    visible.forEach((c, i) => {
+      if ((visible.length - 1 - i) % every !== 0) return;
+      ctx.fillText(hhmm(c.openTime), X(i), g.H - g.B / 2 + 2);
+    });
+
+    // 거래량 막대 + 캔들 (상승 빨강 / 하락 파랑 — 국내 관례)
+    visible.forEach((c, i) => {
+      const up = c.close >= c.open;
+      const col = up ? C.up : C.down;
+      const x = X(i);
+      ctx.globalAlpha = 0.45; ctx.fillStyle = col;
+      const vy = VY(c.volume);
+      ctx.fillRect(Math.round(x - bodyW / 2), vy, Math.max(1, Math.round(bodyW)), volTop + volH - vy);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = col; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, Y(c.high)); ctx.lineTo(Math.round(x) + 0.5, Y(c.low)); ctx.stroke();
+      const yTop = Y(Math.max(c.open, c.close)), yBot = Y(Math.min(c.open, c.close));
+      ctx.fillRect(Math.round(x - bodyW / 2), Math.round(yTop), Math.max(1, Math.round(bodyW)), Math.max(1, Math.round(yBot - yTop)));
+    });
+
+    // 현재가 점선 + 축 라벨
+    const lastCol = last.close >= last.open ? C.up : C.down;
+    ctx.setLineDash([3, 3]); ctx.strokeStyle = lastCol; ctx.globalAlpha = 0.8;
+    ctx.beginPath(); ctx.moveTo(L, ly); ctx.lineTo(L + plotW, ly); ctx.stroke();
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+    tag(fmtPrice(last.close), axisX - 4, ly, lastCol, '#ffffff');
+
+    // 크로스헤어
+    if (h && h.index >= 0 && h.index < visible.length) {
+      const c = visible[h.index];
+      const hx = Math.round(X(h.index)) + 0.5;
+      ctx.strokeStyle = C.muted; ctx.globalAlpha = 0.6; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(hx, T); ctx.lineTo(hx, volTop + volH); ctx.stroke();
+      if (hy != null) {
+        ctx.beginPath(); ctx.moveTo(L, hy); ctx.lineTo(L + plotW, hy); ctx.stroke();
+        ctx.setLineDash([]); ctx.globalAlpha = 1;
+        const p = hi - (hy - 0.5 - T) / priceH * (hi - lo);
+        tag(fmtPrice(p), axisX - 4, hy, '#3a4150', C.text);
+      }
+      ctx.setLineDash([]); ctx.globalAlpha = 1;
+      showTooltip(c, hx, g);
+    } else {
+      $('tooltip').style.display = 'none';
+    }
+  }
+
+  function tag(text, x, y, bg, fg) {
+    const w = ctx.measureText(text).width + 12;
+    ctx.fillStyle = bg;
+    ctx.beginPath(); ctx.roundRect(x, y - 9, w, 18, 4); ctx.fill();
+    ctx.fillStyle = fg; ctx.textAlign = 'left';
+    ctx.fillText(text, x + 6, y + 0.5);
+  }
+
+  function showTooltip(c, hx, g) {
+    const tip = $('tooltip');
+    tip.replaceChildren();
+    const t = document.createElement('div');
+    t.className = 't';
+    t.textContent = `${state.selected} · ${full(c.openTime)}`;
+    tip.appendChild(t);
+    const chg = c.close - c.open;
+    const rows = [
+      ['시가', fmtPrice(c.open)], ['고가', fmtPrice(c.high)], ['저가', fmtPrice(c.low)],
+      ['종가', fmtPrice(c.close)], ['변동', `${chg >= 0 ? '+' : ''}${fmtPrice(chg)} (${(chg / c.open * 100).toFixed(2)}%)`],
+      ['거래량', fmtVol(c.volume)], ['체결 수', c.tradeCount.toLocaleString('ko-KR')],
+    ];
+    for (const [k, v] of rows) {
+      const r = document.createElement('div');
+      r.className = 'row';
+      const a = document.createElement('span'); a.textContent = k;
+      const b = document.createElement('span'); b.textContent = v;
+      r.append(a, b);
+      tip.appendChild(r);
+    }
+    tip.style.display = 'block';
+    const tw = tip.offsetWidth;
+    const left = hx + 14 + tw > g.L + g.plotW ? hx - 14 - tw : hx + 14;
+    tip.style.left = `${Math.max(0, left)}px`;
+    tip.style.top = `${g.T + 4}px`;
+  }
+
+  function updateHeader() {
+    const sym = state.selected;
+    $('chart-title').textContent = sym ? `${sym} · ${$('interval-tabs').querySelector('[aria-pressed="true"]').textContent}봉` : '종목을 연결하세요';
+    const list = state.candles;
+    if (!sym || !list.length) { $('price-now').textContent = '-'; $('price-chg').textContent = ''; return; }
+    const last = list.at(-1), first = list[0];
+    const chg = last.close - first.open;
+    $('price-now').textContent = fmtPrice(last.close);
+    $('price-now').className = 'price-now';
+    const el = $('price-chg');
+    el.textContent = `${chg >= 0 ? '+' : ''}${fmtPrice(chg)} (${(chg / first.open * 100).toFixed(2)}%) · 표시 구간`;
+    el.className = 'price-chg ' + (chg > 0 ? 'up' : chg < 0 ? 'down' : '');
+  }
+
+  // ── 상호작용: 마우스 / 키보드 ────────────────────────────
+  function indexAt(clientX) {
+    const r = canvas.getBoundingClientRect();
+    const g = layout();
+    const i = Math.floor((clientX - r.left - g.L) / g.slot);
+    return Math.min(Math.max(i, 0), g.visible.length - 1);
+  }
+  canvas.addEventListener('pointermove', (e) => {
+    const r = canvas.getBoundingClientRect();
+    state.hover = { index: indexAt(e.clientX), y: e.clientY - r.top };
+    scheduleDraw();
+  });
+  canvas.addEventListener('pointerleave', () => { state.hover = null; scheduleDraw(); });
+  canvas.addEventListener('keydown', (e) => {
+    const n = layout().visible.length;
+    if (!n) return;
+    const cur = state.hover?.index ?? n - 1;
+    if (e.key === 'ArrowLeft') state.hover = { index: Math.max(0, cur - 1), y: null };
+    else if (e.key === 'ArrowRight') state.hover = { index: Math.min(n - 1, cur + 1), y: null };
+    else if (e.key === 'Escape') state.hover = null;
+    else return;
+    e.preventDefault();
+    scheduleDraw();
+  });
+  canvas.addEventListener('blur', () => { state.hover = null; scheduleDraw(); });
+  new ResizeObserver(scheduleDraw).observe(canvas);
+
+  // ── 종목 / 간격 선택 ────────────────────────────────────
+  function renderSymbolTabs() {
+    const box = $('symbol-tabs');
+    box.replaceChildren();
+    for (const s of state.symbols) {
+      const b = document.createElement('button');
+      b.textContent = s.replace('KRW-', '');
+      b.title = s;
+      b.setAttribute('aria-pressed', String(s === state.selected));
+      b.addEventListener('click', () => selectSymbol(s));
+      box.appendChild(b);
+    }
+    for (const tr of $('rows').children) tr.classList.toggle('selected', tr.id === 'r-' + state.selected);
+  }
+  function selectSymbol(s) {
+    if (s === state.selected) return;
+    state.selected = s;
+    state.candles = [];
+    state.hover = null;
+    renderSymbolTabs();
+    draw();
+    loadCandles();
+  }
+  $('interval-tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b || b.dataset.iv === state.interval) return;
+    state.interval = b.dataset.iv;
+    for (const x of $('interval-tabs').children) x.setAttribute('aria-pressed', String(x === b));
+    state.candles = [];
+    draw();
+    loadCandles();
+  });
+
+  // ── 연결 ───────────────────────────────────────────────
+  const setStatus = (t) => ($('status').textContent = t);
+
+  $('connect').onclick = () => {
+    state.ws?.close();
+    state.key = $('key').value.trim();
+    try { localStorage.setItem('apiKey', state.key); } catch {}
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const url = `${proto}://${location.host}/v1/stream?apiKey=${encodeURIComponent(state.key)}&symbols=${encodeURIComponent($('symbols').value)}`;
+    const ws = new WebSocket(url);
+    state.ws = ws;
+    setStatus('연결 중...');
+    ws.onopen = () => setStatus('연결됨');
+    ws.onclose = (e) => { if (state.ws === ws) setStatus(`연결 종료 (code ${e.code}${e.reason ? ', ' + e.reason : ''})`); };
+    ws.onerror = () => setStatus('연결 실패 — API Key를 확인하세요');
+    ws.onmessage = (e) => {
+      const msg = JSON.parse(e.data);
+      if (msg.type === 'ticks') {
+        let touched = false;
+        for (const t of msg.data) {
+          renderRow(t);
+          if (t.symbol === state.selected && state.candles.length) { applyTick(t); touched = true; }
+        }
+        if (touched) scheduleDraw();
+      } else if (msg.type === 'subscribed') {
+        setStatus('구독 중: ' + msg.symbols.join(', '));
+        state.symbols = msg.symbols;
+        if (!state.selected || !state.symbols.includes(state.selected)) {
+          state.selected = null;
+          selectSymbol(state.symbols[0]);
+        } else renderSymbolTabs();
+      }
+    };
+    // Pub/Sub은 끊긴 동안의 체결을 다시 주지 않으므로, 1분마다 서버 봉으로 맞춘다
+    clearInterval(state.resyncTimer);
+    state.resyncTimer = setInterval(loadCandles, 60_000);
+  };
+  $('disconnect').onclick = () => { state.ws?.close(); clearInterval(state.resyncTimer); };
+
+  draw();
+})();
+</script>
+</body>
+</html>

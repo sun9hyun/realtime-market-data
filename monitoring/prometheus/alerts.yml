@@ -1,0 +1,38 @@
+# 장애 판단 기준을 코드로 남겨둔다. (Alertmanager를 붙이면 Slack/Telegram으로 전송 가능)
+groups:
+  - name: market-data
+    rules:
+      - alert: SourceDisconnected
+        expr: collector_source_connected == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "시세 소스 {{ $labels.source }} 연결 끊김 30초 이상"
+
+      - alert: NoTicksReceived
+        expr: sum(rate(collector_ticks_received_total[1m])) == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "2분간 수신 체결 0건 (연결은 살아 있지만 데이터가 안 들어옴)"
+
+      - alert: AggregatorLagging
+        expr: aggregator_pending_messages > 5000
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "집계기 처리 지연: 미처리 메시지 {{ $value }}건"
+
+      - alert: HighTickLag
+        expr: histogram_quantile(0.99, sum(rate(collector_tick_lag_ms_bucket[1m])) by (le)) > 2000
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "수신 지연 p99 2초 초과"
+
+      - alert: ApiErrorRate
+        expr: sum(rate(api_http_requests_total{status=~"5.."}[5m])) / sum(rate(api_http_requests_total[5m])) > 0.01
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "API 5xx 비율 1% 초과"

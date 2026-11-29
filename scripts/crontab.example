@@ -1,0 +1,7 @@
+# crontab -e 에 붙여넣기 (경로는 서버에 맞게 수정)
+# 매분 헬스체크
+* * * * * /opt/infomax-realtime/scripts/healthcheck.sh >> /var/log/market-health.log 2>&1
+# 매일 03:30 DB 백업
+30 3 * * * /opt/infomax-realtime/scripts/backup-mysql.sh >> /var/log/market-backup.log 2>&1
+# 매주 일요일 04:00 오래된 1분봉 정리 (90일 초과)
+0 4 * * 0 cd /opt/infomax-realtime && docker compose exec -T mysql sh -c 'mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -e "DELETE FROM candles_1m WHERE open_time < (UNIX_TIMESTAMP() - 90*86400) * 1000 LIMIT 100000"' >> /var/log/market-cleanup.log 2>&1
